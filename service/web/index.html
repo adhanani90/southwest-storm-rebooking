@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Denver storm rebooking</title>
+  <link rel="stylesheet" href="/assets/agent.css">
+  <script defer src="/assets/agent.js"></script>
+</head>
+<body>
+  <header><div class="wrap">Contact center <span>Denver storm · November 2026</span></div></header>
+  <main class="wrap">
+    <h1>Find a replacement flight</h1>
+    <form id="search">
+      <div class="fields">
+        <label>Booking ID <input name="booking" placeholder="BKG-10072" required></label>
+        <label>Request date <input name="request_date" type="date" required></label>
+      </div>
+      <details>
+        <summary>Customer travel and seating preferences</summary>
+        <div class="fields">
+          <label>Requested origin <input name="origin_airport" maxlength="3" placeholder="Original airport"></label>
+          <label>Requested destination <input name="destination_airport" maxlength="3" placeholder="Original airport"></label>
+          <label>Requested departure date <input name="requested_departure_date" type="date"></label>
+          <label>Verified group sizes <input name="groups" placeholder="Example 2, 2" pattern="[1-9][0-9]*(, *[1-9][0-9]*)*"></label>
+        </div>
+        <p>Enter group sizes only after verifying who needs a seat and that every child is grouped with a parent or guardian.</p>
+        <label class="check"><input name="split_consent" type="checkbox"> Customer agrees to split across flights if needed</label>
+      </details>
+      <button type="submit">Find options</button>
+    </form>
+    <p id="status" role="status" aria-live="polite"></p>
+    <section id="results" aria-label="Rebooking results"></section>
+  </main>
+</body>
+</html>
