@@ -64,11 +64,13 @@ begin
             raise sqlstate 'PT422' using message = 'Every flight needs a positive seat count and seating type.';
         end if;
         update public.flights
+        -- Assume every seat taken comes out of the largest adjacent block, whether or not the party
+        -- sits together, so the stored block never overstates what is left. SET reads the old row.
         set open_seats_total = open_seats_total - allocation.seats,
-            open_seats_adjacent_max = case
-                when allocation.use_adjacent then greatest(0, open_seats_adjacent_max - allocation.seats)
-                else least(open_seats_adjacent_max, open_seats_total - allocation.seats)
-            end
+            open_seats_adjacent_max = least(
+                open_seats_total - allocation.seats,
+                greatest(0, open_seats_adjacent_max - allocation.seats)
+            )
         where flight_no = allocation.flight_no
           and origin_airport = booking.origin_airport and destination_airport = booking.destination_airport
           and flight_status in ('scheduled', 'delayed')
@@ -76,7 +78,7 @@ begin
           and (p_departure_date is null or departure_datetime::date = p_departure_date)
           and (not booking.waiver_eligible or departure_datetime::date between date '2026-11-18' and date '2026-11-23')
           and (lower(coalesce(booking.agent_note, '')) not like '%land before 9pm local%'
-            or arrival_datetime::time < time '21:00')
+            or arrival_datetime < departure_datetime::date + time '21:00')
           and (lower(coalesce(booking.agent_note, '')) not like '%must sit together%' or allocation.use_adjacent)
           and open_seats_total >= allocation.seats
           and (not allocation.use_adjacent or open_seats_adjacent_max >= allocation.seats)

@@ -56,6 +56,14 @@ def agent_view():
     return FileResponse(WEB / "index.html", headers={"Cache-Control": "no-store"})
 
 
+def rpc_error_code(error):
+    """Return the PostgREST error code, such as PT404 from `raise sqlstate 'PT404'`."""
+    try:
+        return error.response.json().get("code")
+    except (ValueError, AttributeError):
+        return None
+
+
 def search_booking(db, booking_id, request):
     bookings = db.select("bookings", booking_id=f"eq.{booking_id}")
     if not bookings:
@@ -96,10 +104,16 @@ def confirm(booking_id: str, request: Confirm, db: Database):
                 "p_agent_note": request.agent_note,
             })
         except httpx.HTTPStatusError as exc:
-            if exc.response.status_code != 409:
+            code = rpc_error_code(exc)
+            if code == "PT404":
+                raise HTTPException(404, "Booking not found.") from exc
+            if code != "PT422" and exc.response.status_code != 409:
                 raise
             result = search_booking(db, booking_id, request)
-            message = "This booking was already confirmed." if "confirmed_rebooking" in result else (
-                "Flight availability changed. Review the refreshed options."
-            )
+            if "confirmed_rebooking" in result:
+                message = "This booking was already confirmed."
+            elif code == "PT422":
+                message = "The selected option could not be confirmed. Review the refreshed options."
+            else:
+                message = "Flight availability changed. Review the refreshed options."
     return JSONResponse(status_code=409, content=jsonable_encoder({"detail": message, "refreshed": result}))

@@ -1,5 +1,5 @@
 import re
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal, ROUND_HALF_UP
 
 WAIVER_START = date(2026, 11, 18)
@@ -48,7 +48,7 @@ def eligible_flight(booking, flight, requested_departure_date, arrival_limit):
         and departure >= datetime.fromisoformat(booking["earliest_acceptable_departure"])
         and (not booking["waiver_eligible"] or WAIVER_START <= departure.date() <= WAIVER_END)
         and (requested_departure_date is None or departure.date() == requested_departure_date)
-        and (arrival_limit is None or arrival.hour < arrival_limit)
+        and (arrival_limit is None or arrival < datetime.combine(departure.date(), arrival_limit))
     )
 
 
@@ -184,7 +184,7 @@ def suggest(booking, flights, request):
     if requested_date and requested_date < earliest:
         return no_options("Requested date precedes the earliest acceptable departure (2.4).", "Revenue Management")
 
-    arrival_limit = 21 if "land before 9pm local" in note else None
+    arrival_limit = time(21) if "land before 9pm local" in note else None
     candidates = sorted(
         (flight for flight in flights if eligible_flight(booking, flight, requested_date, arrival_limit)),
         key=lambda flight: flight["flight_no"],

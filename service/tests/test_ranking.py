@@ -1,9 +1,8 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pytest
 
 from service.ranking import ROUTING_PREFERENCE, SEAT_MAP, suggest
-from service.seed import ROOT, load_data
 
 REQUEST = {"request_date": date(2026, 11, 18)}
 BOOKING = {
@@ -35,6 +34,24 @@ def test_hard_flight_rules(changed):
         changed.get("departure_datetime", "").startswith("2026-11-17")
     ) else BOOKING
     assert suggest(booking, [{**FLIGHT, **changed}], REQUEST)["options"] == []
+
+
+@pytest.mark.parametrize("departure", ["2026-11-18T00:00:00", "2026-11-23T23:59:00"])
+def test_waiver_departure_window_is_inclusive(departure):
+    booking = {**BOOKING, "earliest_acceptable_departure": "2026-11-17T00:00:00"}
+    arrival = (datetime.fromisoformat(departure) + timedelta(hours=5)).isoformat()
+    flight = {**FLIGHT, "departure_datetime": departure, "arrival_datetime": arrival}
+    options = suggest(booking, [flight], REQUEST)["options"]
+    assert [option["flights"][0]["departure_datetime"] for option in options] == [departure]
+
+
+def test_waiver_earliest_departure_after_window_routes_to_revenue_management():
+    booking = {**BOOKING, "earliest_acceptable_departure": "2026-11-24T08:00:00"}
+    flight = {**FLIGHT, "departure_datetime": "2026-11-24T09:00:00", "arrival_datetime": "2026-11-24T14:00:00"}
+    response = suggest(booking, [flight], REQUEST)
+    assert response["options"] == []
+    assert response["routing"] == "Revenue Management"
+    assert "(2.1)" in response["reason"]
 
 
 def test_request_scope_and_alternate_airport():
@@ -141,9 +158,17 @@ def test_notes_arrival_cutoff_friday_and_assistance():
     assert not any("Friday" in item for item in suggest(b, [], REQUEST)["exceptions"])
 
 
-@pytest.mark.skipif(not any((ROOT / "data").glob("*.csv")), reason="Requires the local storm CSVs.")
-def test_seed_and_dataset_spot_checks():
-    bookings, flights, errors = load_data()
+def test_land_before_9pm_rejects_next_day_arrival():
+    booking = {**BOOKING, "agent_note": "Land before 9pm local."}
+    red_eye = {**FLIGHT, "flight_no": "RED_EYE", "departure_datetime": "2026-11-18T19:30:00",
+               "arrival_datetime": "2026-11-19T00:30:00"}
+    assert suggest(booking, [red_eye], REQUEST)["options"] == []
+    # Without the note the same flight is offered, so only the cutoff excludes it.
+    assert suggest({**booking, "agent_note": None}, [red_eye], REQUEST)["options"]
+
+
+def test_seed_and_dataset_spot_checks(storm_data):
+    bookings, flights, errors = storm_data
     assert (len(bookings), len(flights), len(errors)) == (140, 153, 1)
     assert "WN1154" in errors[0]
     by_id = {b["booking_id"]: b for b in bookings}

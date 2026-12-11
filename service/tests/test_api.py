@@ -6,13 +6,64 @@ import pytest
 
 from service.explanations import enrich
 from service.main import app, database
-from service.seed import ROOT, load_data
+
+BOOKING = {
+    "booking_id": "BKG-TEST", "party_size": 2, "cancelled_flight_no": "OLD", "origin_airport": "DEN",
+    "destination_airport": "MCO", "cancellation_time": "2026-11-15T08:00:00",
+    "earliest_acceptable_departure": "2026-11-18T10:00:00", "waiver_eligible": True,
+    "fare_class": "Anytime", "fare_paid_usd": "400.00", "agent_note": None,
+    "onward_connection_flight_no": None, "needs_wheelchair_assist": False, "travels_with_infant": False,
+}
+FLIGHT = {
+    "flight_no": "WN1000", "origin_airport": "DEN", "destination_airport": "MCO",
+    "departure_datetime": "2026-11-18T10:00:00", "arrival_datetime": "2026-11-18T15:00:00",
+    "flight_status": "scheduled", "open_seats_total": 2, "open_seats_adjacent_max": 2,
+    "weather_risk_flag": False, "fare_class_open": "Anytime", "base_fare_usd": "230.00",
+}
 
 
-@pytest.mark.skipif(not any((ROOT / "data").glob("*.csv")), reason="Requires the local storm CSVs.")
-def test_agent_search_and_conflict_refresh(monkeypatch):
+def run(db, scenario):
+    app.dependency_overrides[database] = lambda: db
+
+    async def main():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+            return await scenario(client)
+
+    try:
+        return asyncio.run(main())
+    finally:
+        app.dependency_overrides.pop(database, None)
+
+
+@pytest.mark.parametrize(("status", "code", "expected_status", "expected_detail"), [
+    (404, "PT404", 404, "Booking not found."),
+    (422, "PT422", 409, "The selected option could not be confirmed. Review the refreshed options."),
+])
+def test_confirm_maps_rpc_errors(status, code, expected_status, expected_detail):
+    class Database:
+        def select(self, table, **filters):
+            return {"bookings": [BOOKING], "rebookings": [], "flights": [FLIGHT]}[table]
+
+        def rpc(self, name, arguments):
+            request = httpx.Request("POST", "https://example.com/rest/v1/rpc/confirm_rebooking")
+            httpx.Response(status, request=request, json={"code": code, "message": "Rejected."}).raise_for_status()
+
+    async def scenario(client):
+        body = {"request_date": "2026-11-18", "option_id": "WN1000:2:1"}
+        return await client.post("/api/bookings/BKG-TEST/confirm", json=body)
+
+    response = run(Database(), scenario)
+    assert response.status_code == expected_status
+    assert response.json()["detail"] == expected_detail
+    if expected_status == 409:
+        assert [option["option_id"] for option in response.json()["refreshed"]["options"]] == ["WN1000:2:1"]
+    else:
+        assert "refreshed" not in response.json()
+
+
+def test_agent_search_and_conflict_refresh(monkeypatch, storm_data):
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    bookings, flights, _ = load_data()
+    bookings, flights, _ = storm_data
     booking = next(row for row in bookings if row["booking_id"] == "BKG-10001")
 
     class Database:
@@ -78,17 +129,26 @@ def test_openrouter_enrichment_and_failure(monkeypatch):
             "exceptions": ["Existing deterministic flag"],
         }
 
-    def success(url, **kwargs):
-        assert kwargs["json"]["model"].endswith(":free")
-        content = {"flags": ["seat_map", "unknown"], "explanations": {"1": "Two seats together."}, "options": []}
-        return httpx.Response(200, request=httpx.Request("POST", url), json={
-            "choices": [{"message": {"content": json.dumps(content)}}],
-        })
+    content = {"flags": ["seat_map", "unknown"], "explanations": {"1": "Two seats together."}, "options": []}
 
-    response = enrich(result(), post=success)
-    assert response["exceptions"] == ["Existing deterministic flag"]
-    assert response["model_note_flags"] == ["Seat map check needed"]
-    assert response["options"][0]["explanation"] == "Two seats together."
+    def reply(text):
+        def post(url, **kwargs):
+            payload = kwargs["json"]
+            assert payload["model"].endswith(":free")
+            assert payload["response_format"] == {"type": "json_object"}
+            system, user = (message["content"] for message in payload["messages"])
+            assert "Never state fare amounts" in system and "fare difference" in system
+            assert json.loads(user)["options"][0]["fare_ruling"] == "Waiver fare"
+            return httpx.Response(200, request=httpx.Request("POST", url), json={
+                "choices": [{"message": {"content": text}}],
+            })
+        return post
+
+    for text in (json.dumps(content), "```json\n" + json.dumps(content, indent=2) + "\n```"):
+        response = enrich(result(), post=reply(text))
+        assert response["exceptions"] == ["Existing deterministic flag"]
+        assert response["model_note_flags"] == ["Seat map check needed"]
+        assert response["options"][0]["explanation"] == "Two seats together."
 
     def failed(*args, **kwargs):
         raise httpx.ReadTimeout("Timed out")

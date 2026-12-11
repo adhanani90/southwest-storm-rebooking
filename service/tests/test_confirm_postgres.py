@@ -1,10 +1,13 @@
 import json
 import os
 import subprocess
+from datetime import date
 from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
+
+from service.ranking import suggest
 
 pytestmark = pytest.mark.skipif(
     os.getenv("STORM_TEST_POSTGRES") != "1",
@@ -107,7 +110,49 @@ def test_split_rollback_and_waiver_line_per_flight(records):
     for leg in record["flights"]:
         assert leg["waiver_line"] == f"STORM WAIVER DEN NOV26 {booking}"
         assert "Other flight record(s):" in leg["documentation"]
-    assert record["flights"][1]["open_seats_adjacent_max"] == 1
+    # 3 open with an adjacent block of 1; 2 split-seated passengers leave least(1, max(0, 1 - 2)) = 0.
+    assert record["flights"][1]["open_seats_adjacent_max"] == 0
+
+
+def row(table, key, value):
+    return json.loads(sql(f"select row_to_json(t) from public.{table} t where {key} = '{value}';").stdout)
+
+
+def test_split_seating_shrinks_adjacent_block(records):
+    _, _, party_of_four, _, _ = records
+    prefix = uuid4().hex[:12]
+    party_of_three, flight = f"{prefix}-booking-trio", f"{prefix}-flight-wide"
+    sql(f"""
+        insert into public.bookings
+            (booking_id, party_size, cancelled_flight_no, origin_airport, destination_airport,
+             cancellation_time, fare_class, fare_paid_usd, waiver_eligible, needs_wheelchair_assist,
+             travels_with_infant, earliest_acceptable_departure)
+        values ('{party_of_three}', 3, 'OLD', 'DEN', 'MCO', '2026-11-15 08:00', 'Anytime', 300, true,
+                false, false, '2026-11-18 10:00');
+        insert into public.flights
+            (flight_no, origin_airport, destination_airport, departure_datetime, arrival_datetime,
+             open_seats_total, open_seats_adjacent_max, fare_class_open, base_fare_usd, flight_status, weather_risk_flag)
+        values ('{flight}', 'DEN', 'MCO', '2026-11-18 10:00', '2026-11-18 15:00', 10, 3,
+                'Anytime', 210, 'scheduled', false);
+    """)
+    try:
+        # A block of 3 cannot seat 4 together, so the party of 4 is split-seated.
+        sql(confirmation(party_of_four, [(flight, 4, False)]))
+        after = row("flights", "flight_no", flight)
+        assert (after["open_seats_total"], after["open_seats_adjacent_max"]) == (6, 0)
+
+        options = suggest(row("bookings", "booking_id", party_of_three), [after], {"request_date": date(2026, 11, 18)})
+        assert options["options"], "The party of 3 still fits on the flight with split seating."
+        assert all(option["seating_tier"] != 1 for option in options["options"])
+
+        attempt = sql(confirmation(party_of_three, [(flight, 3, True)]), check=False)
+        assert attempt.returncode != 0 and "Flight availability changed" in attempt.stderr
+    finally:
+        sql(f"""
+            delete from public.rebookings where booking_id in ('{party_of_four}', '{party_of_three}');
+            delete from public.bookings where booking_id = '{party_of_three}';
+            delete from public.flights where flight_no = '{flight}';
+        """)
 
 
 def test_noncovered_has_no_waiver_line_and_duplicate_fails(records):

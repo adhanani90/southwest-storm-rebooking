@@ -22,7 +22,7 @@ In the Supabase SQL Editor, run [001_schema.sql](service/migrations/001_schema.s
 ## Seed
 
 Place the two CSVs in `data/`. The script looks for the requested filenames first and accepts a single suffixed copy of each file if the canonical name is absent.
-CSV inputs stay local and are excluded from Git. The dataset spot checks require those files.
+The CSVs are not committed. `.gitignore` excludes `data/*.csv` because the bookings file holds passenger names. Each copy of the repository needs its own files in `data/`. Without them, the two dataset tests skip with the reason `data/*.csv missing`.
 
 ```powershell
 .\.venv\Scripts\python.exe -m service.seed --validate-only
@@ -45,7 +45,7 @@ $request = @{ request_date = '2026-11-18' }
 Invoke-RestMethod -Method Post -Uri "$api/options" -ContentType 'application/json' -Body ($request | ConvertTo-Json)
 ```
 
-The Confirm endpoint takes the same search parameters and the selected `option_id`. An optional `agent_note` is appended to the required documentation. An HTTP 409 response includes refreshed results when inventory changes or the booking was already confirmed. The request date represents the date of the customer's request. The confirmation record stores the database confirmation timestamp separately.
+The Confirm endpoint takes the same search parameters and the selected `option_id`. An optional `agent_note` is appended to the required documentation. An HTTP 409 response includes refreshed results when inventory changes, the database rejects the selected allocation, or the booking was already confirmed. A booking that no longer exists returns HTTP 404. The request date represents the date of the customer's request. The confirmation record stores the database confirmation timestamp separately.
 
 When a party needs multiple flights, enter the verified sizes of groups that must travel together. For example, `2, 2` can represent two verified child-and-guardian pairs. The group sizes must account for the full booking. The service uses the note “Happy to split if needed” as consent and can also accept consent recorded by the agent.
 
@@ -54,8 +54,10 @@ For non-waiver bookings, the response applies the [Section 4.1 fare table](REBOO
 ## Tests
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q service/tests
+.\.venv\Scripts\python.exe -m pytest -q -rs service/tests
 ```
+
+The `-rs` option prints the reason for each skipped test. The two dataset tests skip with `data/*.csv missing` until the CSVs are in `data/`. The PostgreSQL tests skip unless `STORM_TEST_POSTGRES=1` is set.
 
 To include the two-session concurrency and rollback tests, point `PG*` at a disposable PostgreSQL database with both migrations installed and `psql` on PATH. For plain PostgreSQL, run `CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;` before the migrations.
 
