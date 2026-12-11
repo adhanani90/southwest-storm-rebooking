@@ -8,7 +8,10 @@ from .ranking import SEAT_MAP
 
 FENCE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
 # Fare treatment comes only from ranking.py. Drop any explanation that touches money, even in passing.
-MONEY_TERMS = re.compile(r"\$|\b(fares?|refunds?|fees?|charges?)\b", re.IGNORECASE)
+MONEY_TERMS = re.compile(
+    r"\$|\b(air)?fares?\b|\brefund(s|ed|able)?\b|\bfees?\b|\bcharg(e|es|ed|ing)\b|\bcosts?\b|\bpric(e|es|ed|ing)\b",
+    re.IGNORECASE,
+)
 
 NOTE_FLAGS = {
     "seat_map": SEAT_MAP,

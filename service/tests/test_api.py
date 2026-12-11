@@ -159,7 +159,10 @@ def test_openrouter_enrichment_and_failure(monkeypatch):
 def test_explanations_mentioning_money_are_dropped(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "test")
     monkeypatch.setenv("OPENROUTER_MODEL", "provider/model:free")
-    blocked = ["Costs $60 more.", "Same FARE class.", "No Refund is due.", "Change fees are waived.", "No charge applies."]
+    blocked = [
+        "Costs $60 more.", "Same FARE class.", "No Refund is due.", "Change fees are waived.", "No charge applies.",
+        "You will not be charged.", "The ticket stays refundable.", "Same airfare as before.", "Rebooked at no extra cost.",
+    ]
     # Whole-word matching keeps ordinary words that merely contain a money term.
     allowed = [
         "Two seats together with no weather risk.",
