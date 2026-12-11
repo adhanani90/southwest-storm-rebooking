@@ -7,6 +7,8 @@ import httpx
 from .ranking import SEAT_MAP
 
 FENCE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
+# Fare treatment comes only from ranking.py. Drop any explanation that touches money, even in passing.
+MONEY_TERMS = re.compile(r"\$|fare|refund|fee|charge", re.IGNORECASE)
 
 NOTE_FLAGS = {
     "seat_map": SEAT_MAP,
@@ -86,6 +88,6 @@ def enrich(result, post=httpx.post):
     if isinstance(explanations, dict):
         for index, option in enumerate(options, 1):
             explanation = explanations.get(str(index))
-            if isinstance(explanation, str) and explanation.strip():
+            if isinstance(explanation, str) and explanation.strip() and not MONEY_TERMS.search(explanation):
                 option["explanation"] = " ".join(explanation.split())[:240]
     return result

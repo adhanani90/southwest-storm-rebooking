@@ -154,3 +154,27 @@ def test_openrouter_enrichment_and_failure(monkeypatch):
         raise httpx.ReadTimeout("Timed out")
 
     assert enrich(result(), post=failed) == result()
+
+
+def test_explanations_mentioning_money_are_dropped(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test")
+    monkeypatch.setenv("OPENROUTER_MODEL", "provider/model:free")
+    blocked = ["Costs $60 more.", "Same FARE class.", "No Refund is due.", "Change fees are waived.", "No charge applies."]
+    clean = "Two seats together with no weather risk."
+    options = [
+        {"proposed_seating": f"2 together on WN{1000 + index}", "weather_risk_flag": False,
+         "fare": {"summary": "No fare difference (3.1, 3.2)."}}
+        for index in range(len(blocked) + 1)
+    ]
+    content = {"explanations": {str(index): text for index, text in enumerate(blocked + [clean], 1)}}
+
+    def post(url, **kwargs):
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "choices": [{"message": {"content": json.dumps(content)}}],
+        })
+
+    response = enrich({"booking": {"agent_note": None}, "options": options, "exceptions": []}, post=post)
+    assert [option["proposed_seating"] for option in response["options"]] == [
+        f"2 together on WN{1000 + index}" for index in range(6)
+    ]
+    assert [option.get("explanation") for option in response["options"]] == [None] * 5 + [clean]
