@@ -66,3 +66,11 @@ $env:STORM_TEST_POSTGRES = '1'
 .\.venv\Scripts\python.exe -m pytest -q service/tests
 Remove-Item Env:STORM_TEST_POSTGRES
 ```
+
+## How this was built
+
+See [BUILD_PROMPTS.md](BUILD_PROMPTS.md) for the prompts that turned REBOOKING_SPEC.md into this service, in order.
+
+## How this was built
+
+See [BUILD_PROMPTS.md](BUILD_PROMPTS.md) for the prompts that turned REBOOKING_SPEC.md into this service, in order.
