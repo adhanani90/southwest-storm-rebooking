@@ -1,6 +1,7 @@
 import json
 import os
 import re
+from datetime import datetime
 
 import httpx
 
@@ -20,6 +21,59 @@ NOTE_FLAGS = {
     "infant": "Review infant travel with the agent.",
     "other": "Review the additional details in the original agent note.",
 }
+
+
+def reason_facts(option):
+    """Facts used to explain an option, independent of the order of its legs."""
+    flights = []
+    seating = []
+    conditions = []
+    for leg in sorted(option["flights"], key=lambda item: item["flight_no"]):
+        flight = {field: leg[field] for field in (
+            "flight_no", "arrival_datetime", "flight_status", "weather_risk_flag", "seats",
+            "includes_lead", "use_adjacent", "open_seats_adjacent_max", "adjacent_seats",
+        )}
+        flights.append(flight)
+        number, count = flight["flight_no"], flight["seats"]
+        adjacent = flight["adjacent_seats"]
+        lead = " including the lead" if flight["includes_lead"] else ""
+        if count == 1:
+            group = "the lead travels alone" if flight["includes_lead"] else "1 passenger travels separately"
+        elif flight["use_adjacent"]:
+            group = f"{count} sit together{lead}"
+        elif adjacent > 1:
+            group = f"{adjacent} sit together{lead} and {count - adjacent} have separate seating"
+        else:
+            group = f"{count} have separate seating{lead}"
+        seating.append(f"On {number}, {group}.")
+        weather = "a weather flag" if flight["weather_risk_flag"] else "no weather flag"
+        conditions.append(f"{number} is {flight['flight_status']} with {weather}.")
+    last_arrival = max(datetime.fromisoformat(leg["arrival_datetime"]) for leg in flights).isoformat()
+    return {
+        "tier": option["seating_tier"], "flights": flights, "last_arrival": last_arrival,
+        "lead_group": next(
+            {"flight_no": leg["flight_no"], "passengers_on_flight": leg["seats"],
+             "seated_together": leg["adjacent_seats"]}
+            for leg in flights if leg["includes_lead"]
+        ),
+        "arrival_statement": f"The whole party arrives by {last_arrival}.",
+        "seating_statements": seating, "condition_statements": conditions,
+    }
+
+
+def reason_matches_facts(reason, facts):
+    """Require complete arrival and seating facts and allow only supplied condition sentences."""
+    if not isinstance(reason, str) or len(reason) > 2000:
+        return False
+    remaining = " ".join(reason.split())
+    required = [facts["arrival_statement"], *facts["seating_statements"]]
+    for statement in required:
+        if statement not in remaining:
+            return False
+        remaining = remaining.replace(statement, "", 1)
+    for statement in facts["condition_statements"]:
+        remaining = remaining.replace(statement, "", 1)
+    return not remaining.strip()
 
 
 def strip_fences(content):

@@ -1,18 +1,23 @@
 import json
+import shutil
+import subprocess
 from contextlib import nullcontext
 from datetime import date
+from pathlib import Path
 
 import httpx
 import pytest
 
 from service import suggestions
 from service.audit_families import family_report
+from service.explanations import reason_facts, reason_matches_facts
 from service.ranking import allocation_rejections, suggest
 from test_api import BOOKING, FLIGHT, run
 
 WHEN = date(2026, 11, 18)
 REQUEST = {"request_date": WHEN, "provisional_splits": True}
 RESPONSE_MODEL = "test/resolved-model"
+READY_REASON = "The whole party arrives by 2026-11-18T15:00:00. On WN1000, 2 sit together including the lead."
 
 
 def openrouter_reply(url, ranks, reason, model=RESPONSE_MODEL):
@@ -187,7 +192,9 @@ def offline_queue(monkeypatch):
     def model(url, **kwargs):
         calls.append(kwargs["json"])
         options = json.loads(kwargs["json"]["messages"][1]["content"])
-        return openrouter_reply(url, [option["rank"] for option in options], "This option arrives first in its seating tier.")
+        facts = options[0]
+        reason = " ".join([facts["arrival_statement"], *facts["seating_statements"]])
+        return openrouter_reply(url, [option["rank"] for option in options], reason)
 
     monkeypatch.setattr(suggestions.httpx, "post", model)
     return db, calls
@@ -210,9 +217,14 @@ def test_waiting_queue_generation_and_both_confirmations_use_stored_results(offl
         family = rows["FAMILY"]["suggestion"]
         assert family["status"] == "split_party_confirm"
         assert family["model_id"] == RESPONSE_MODEL
-        assert family["model_reason"] == "This option arrives first in its seating tier."
+        assert family["model_reason"] == (
+            "The whole party arrives by 2026-11-18T15:00:00. "
+            "On FIRST, 3 sit together including the lead. On SECOND, 1 passenger travels separately."
+        )
         assert f"OpenRouter suggestion stored booking=FAMILY model_id={family['model_id']} model_reason={family['model_reason']}" in caplog.text
         assert rows["FAMILY"]["travels_with_infant"] is True
+        assert rows["FAMILY"]["fare_paid_usd"] == "400.00"
+        assert rows["FAMILY"]["cancelled_flight_no"] == "OLD"
         assert rows["READY"]["suggestion"]["status"] == "ready_to_confirm"
         assert rows["ROUTE"]["suggestion"]["status"] == "no_option_found"
         assert rows["ROUTE"]["suggestion"]["routing"] == "Revenue Management"
@@ -355,10 +367,10 @@ def test_model_rank_validation_retries_and_never_returns_unvalidated_rank(offlin
     ranks = iter([[2], [1]])
 
     def post(url, **kwargs):
-        return openrouter_reply(url, next(ranks), "The party sits together.")
+        return openrouter_reply(url, next(ranks), READY_REASON)
 
     returned, reason, model_id = suggestions.model_suggestions("TEST", seed, post)
-    assert returned == seed and reason == "The party sits together." and model_id == RESPONSE_MODEL
+    assert returned == seed and reason == READY_REASON and model_id == RESPONSE_MODEL
     assert "model ranks differ from all validated options in order" in caplog.text
 
 
@@ -366,6 +378,8 @@ def test_model_rank_validation_retries_and_never_returns_unvalidated_rank(offlin
     ("http", "OpenRouter request failed"),
     ("invalid_choice", "OpenRouter returned an invalid suggestion"),
     ("missing_model", "OpenRouter returned an invalid suggestion"),
+    ("wrong_arrival", "OpenRouter returned an invalid suggestion"),
+    ("no_seating", "OpenRouter returned an invalid suggestion"),
 ])
 def test_failed_openrouter_generation_is_visible_and_never_stored(offline_queue, monkeypatch, failure, message):
     db, _ = offline_queue
@@ -378,8 +392,12 @@ def test_failed_openrouter_generation_is_visible_and_never_stored(offline_queue,
         if failure == "http":
             return httpx.Response(503, request=httpx.Request("POST", url))
         if failure == "invalid_choice":
-            return openrouter_reply(url, [99], "The party sits together.")
-        return openrouter_reply(url, [1], "The party sits together.", model=None)
+            return openrouter_reply(url, [99], READY_REASON)
+        if failure == "wrong_arrival":
+            return openrouter_reply(url, [1], READY_REASON.replace("15:00:00", "14:00:00"))
+        if failure == "no_seating":
+            return openrouter_reply(url, [1], "The whole party arrives by 2026-11-18T15:00:00.")
+        return openrouter_reply(url, [1], READY_REASON, model=None)
 
     monkeypatch.setattr(suggestions.httpx, "post", failing_post)
 
@@ -398,7 +416,7 @@ def test_failed_openrouter_generation_is_visible_and_never_stored(offline_queue,
         assert (await client.post("/api/suggestions/generate")).json() == {"queued": 1}
         row, = db.select("rebooking_suggestions", booking_id="eq.READY")
         assert row["model_id"] == RESPONSE_MODEL
-        assert row["model_reason"] == "This option arrives first in its seating tier."
+        assert row["model_reason"] == READY_REASON
 
     run(db, scenario)
 
@@ -476,6 +494,191 @@ def test_retry_booking_without_saved_suggestion_after_restart(offline_queue, mon
         assert (await client.post(endpoint)).json() == {"queued": 0}
 
     run(db, scenario)
+
+
+def test_reason_context_handles_reversed_legs_and_mixed_weather(offline_queue):
+    family = {**BOOKING, "party_size": 4}
+    lead = {**FLIGHT, "flight_no": "LEAD", "open_seats_total": 3, "open_seats_adjacent_max": 3,
+            "arrival_datetime": "2026-11-20T15:00:00"}
+    other = {**FLIGHT, "flight_no": "OTHER", "open_seats_total": 1, "open_seats_adjacent_max": 1,
+             "flight_status": "delayed", "weather_risk_flag": True}
+    option, = suggestions.proposal(family, [lead, other], WHEN)["options"]
+    reversed_option = {**option, "flights": list(reversed(option["flights"]))}
+    reason = (
+        "The whole party arrives by 2026-11-20T15:00:00. On LEAD, 3 sit together including the lead. "
+        "On OTHER, 1 passenger travels separately. LEAD is scheduled with no weather flag. "
+        "OTHER is delayed with a weather flag."
+    )
+    contexts = []
+
+    def post(url, **kwargs):
+        context, = json.loads(kwargs["json"]["messages"][1]["content"])
+        contexts.append(context)
+        assert context["last_arrival"] == "2026-11-20T15:00:00"
+        assert context["lead_group"] == {"flight_no": "LEAD", "passengers_on_flight": 3, "seated_together": 3}
+        assert [(leg["flight_no"], leg["weather_risk_flag"], leg["open_seats_adjacent_max"])
+                for leg in context["flights"]] == [("LEAD", False, 3), ("OTHER", True, 1)]
+        return openrouter_reply(url, [1], reason)
+
+    for candidate in (option, reversed_option):
+        returned, text, _ = suggestions.model_suggestions("TEST", [candidate], post)
+        assert returned == [candidate] and text == reason
+    assert contexts[0] == contexts[1]
+    facts = reason_facts(option)
+    assert not reason_matches_facts(reason.replace("OTHER is delayed with a weather flag.",
+                                                  "OTHER is delayed with no weather flag."), facts)
+
+
+@pytest.mark.parametrize("suffix", [
+    " The first candidate is best.", " Rank 1 is best.", " There is no weather risk.",
+    " It also arrives at 2026-11-18T14:00:00.", " On WN1000, 1 sits together including the lead.",
+])
+def test_reason_rejects_unsupported_claims(offline_queue, suffix):
+    option, = suggestions.proposal(BOOKING, [FLIGHT], WHEN)["options"]
+    assert not reason_matches_facts(READY_REASON + suffix, reason_facts(option))
+
+
+@pytest.mark.parametrize("changed", [
+    {"arrival_datetime": "2026-11-18T16:00:00"},
+    {"flight_status": "delayed"}, {"weather_risk_flag": True}, {"open_seats_adjacent_max": 3},
+])
+def test_changed_reason_facts_invalidate_same_option_ids(offline_queue, changed):
+    db, _ = offline_queue
+    booking, = db.select("bookings", booking_id="eq.READY")
+    saved = suggestions.build_suggestion(booking, [FLIGHT], WHEN)
+    current = suggestions.proposal(booking, [{**FLIGHT, **changed}], WHEN)
+    assert [option["option_id"] for option in saved["options"]] == [option["option_id"] for option in current["options"]]
+    assert suggestions.current_suggestion(saved, current, WHEN) is None
+    unchanged = suggestions.proposal(booking, [FLIGHT], WHEN)
+    assert suggestions.current_suggestion(saved, unchanged, WHEN) is not None
+
+
+@pytest.mark.parametrize(("booking_id", "last_arrival", "lead", "other"), [
+    ("BKG-10011", "2026-11-20T09:20:00", "WN1088", "WN1017"),
+    ("BKG-10023", "2026-11-19T10:45:00", "WN1046", "WN1020"),
+    ("BKG-10066", "2026-11-19T10:45:00", "WN1046", "WN1020"),
+    ("BKG-10091", "2026-11-20T09:20:00", "WN1088", "WN1017"),
+    ("BKG-10103", "2026-11-20T09:30:00", "WN1081", "WN1041"),
+])
+def test_five_booking_reasons_accept_correct_mocked_output(offline_queue, storm_data, booking_id, last_arrival, lead, other):
+    bookings, flights, _ = storm_data
+    booking = next(row for row in bookings if row["booking_id"] == booking_id)
+    options = suggestions.proposal(booking, flights, WHEN)["options"]
+    reason = (f"The whole party arrives by {last_arrival}. On {lead}, 3 sit together including the lead. "
+              f"On {other}, 1 passenger travels separately.")
+
+    def post(url, **kwargs):
+        context = json.loads(kwargs["json"]["messages"][1]["content"])
+        assert context[0]["last_arrival"] == last_arrival
+        return openrouter_reply(url, list(range(1, len(options) + 1)), reason)
+
+    returned, text, model = suggestions.model_suggestions(booking_id, options, post)
+    assert returned == options and text == reason and model == RESPONSE_MODEL
+
+
+
+
+def test_opened_fare_and_editable_booking_draft():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is required for the mocked DOM regression test.")
+    script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+class Node {
+  constructor(tag, text = '') {
+    this.tag = tag;
+    this.textContent = text;
+    this.children = [];
+    this.dataset = {};
+    this.listeners = {};
+  }
+  append(...nodes) { this.children.push(...nodes); }
+  addEventListener(event, handler) { this.listeners[event] = handler; }
+  get text() { return this.textContent + this.children.map(child => child.text).join(''); }
+  find(tag) { return this.tag === tag ? this : this.children.map(child => child.find(tag)).find(Boolean); }
+}
+const sandbox = {
+  document: {
+    querySelector: () => new Node('root'),
+    createElement: tag => new Node(tag),
+    createTextNode: text => new Node('#text', text)
+  }
+};
+vm.createContext(sandbox);
+const source = fs.readFileSync('service/web/agent.js', 'utf8');
+vm.runInContext(source.slice(0, source.lastIndexOf('generate.addEventListener')), sandbox);
+const option = {
+  option_id: 'WNA:2:1', seating_tier: 1,
+  flights: [{
+    flight_no: 'WNA', departure_datetime: '2026-11-19T10:00:00', open_seats_total: 4,
+    open_seats_adjacent_max: 2, seats: 2, includes_lead: true, use_adjacent: true, adjacent_seats: 2
+  }],
+  fare: {summary: 'No fare difference; fare carries over (3.1, 3.2).'}
+};
+const row = {
+  booking_id: 'TEST', cancelled_flight_no: 'OLD', fare_class: 'Anytime', fare_paid_usd: '1275.00',
+  waiver_eligible: true,
+  suggestion: {options: [option], model_reason: 'TEST', generated_at: '2026-12-01T12:00:00Z'}
+};
+const details = sandbox.renderDetails(row, option);
+assert.match(details.text, /Waiver eligible Yes · Original fare Anytime · Fare paid \$1,275\.00/);
+assert.match(details.text, /No fare difference; fare carries over \(3\.1, 3\.2\)/);
+console.log('PASS opened fare displays original class, $1,275.00 USD, waiver eligibility and clause.');
+const four = { ...row, scheduled_departure: '2026-11-15T16:00:00' };
+const split = { option_id:'WNA:3:1|WNB:1:1', seating_tier:3, fare:option.fare, flights:[
+  {...option.flights[0], seats:3, adjacent_seats:3, open_seats_adjacent_max:3},
+  {...option.flights[0], flight_no:'WNB', departure_datetime:'2026-11-20T13:25:00',seats:1,adjacent_seats:1,includes_lead:false}
+]};
+four.suggestion = {...row.suggestion, options:[split, option]};
+const note = sandbox.renderDetails(four, split).find('textarea');
+assert.match(note.value, /Old flight OLD departing 2026-11-15 16:00/);
+assert.match(note.value, /Rebooking time \(draft, UTC\) \d{4}-\d{2}-\d{2}T.*Z/);
+assert.match(note.value, /Waiver used Yes\nSTORM WAIVER DEN NOV26 \[original confirmation number\]/);
+assert.match(note.value, /WNA departing 2026-11-19 10:00\. 3 passengers, including the lead passenger, seated together\. Other booking\(s\) \[booking number for WNB\]/);
+assert.match(note.value, /WNB departing 2026-11-20 13:25\. 1 passenger\. Other booking\(s\) \[booking number for WNA\]/);
+assert.ok(!sandbox.bookingNoteForConfirmation(four, note.value).includes('STORM WAIVER DEN NOV26'));
+note.value = note.value.replace('[original confirmation number]', 'ORIGINAL123') + '\nAgent verified seating.';
+note.listeners.input();
+assert.match(sandbox.renderDetails(four, option).find('textarea').value, /New flight WNA /);
+assert.ok(!sandbox.renderDetails(four, option).find('textarea').value.includes('WNB'));
+assert.equal(sandbox.renderDetails(four, split).find('textarea').value, note.value);
+const refreshed = {...four, suggestion: {...four.suggestion, generated_at: '2026-12-01T12:30:00Z'}};
+const rescheduled = {...split, flights: [{...split.flights[0], departure_datetime: '2026-11-20T11:00:00'}, split.flights[1]]};
+assert.match(sandbox.renderDetails(refreshed, rescheduled).find('textarea').value, /WNA departing 2026-11-20 11:00/);
+const noncovered = {...row, waiver_eligible:false, cancelled_flight_no:null};
+const noncoveredNote = sandbox.draftBookingNote(noncovered, option);
+assert.match(noncoveredNote, /Old flight \[original flight number\]/);
+assert.match(noncoveredNote, /Waiver used No/);
+assert.ok(!noncoveredNote.includes('STORM WAIVER DEN NOV26'));
+assert.equal(sandbox.bookingNoteForConfirmation(noncovered, noncoveredNote), noncoveredNote);
+let payload;
+sandbox.status = () => {};
+sandbox.render = () => {};
+sandbox.loadQueue = async () => {};
+sandbox.showConfirmation = () => {};
+sandbox.api = async (_url, opts) => {
+  payload = JSON.parse(opts.body);
+  return {flights: []};
+};
+vm.runInContext('guardianVerified = true;', sandbox);
+(async () => {
+  await sandbox.confirmRow(four, split, true);
+  assert.equal(payload.customer_split_consent, true);
+  assert.equal(payload.option_id, split.option_id);
+  assert.match(payload.agent_note, /Original confirmation number ORIGINAL123/);
+  assert.match(payload.agent_note, /Agent verified seating\./);
+  assert.ok(!payload.agent_note.includes('STORM WAIVER DEN NOV26'));
+  console.log('PASS split and non-covered drafts, placeholders, option switching, edits, consent and duplicate waiver-line prevention.');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    result = subprocess.run(
+        [node, "-e", script], cwd=Path(__file__).resolve().parents[2],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PASS split and non-covered drafts" in result.stdout
 
 
 @pytest.mark.parametrize(("status", "rpc_message", "page_message"), [

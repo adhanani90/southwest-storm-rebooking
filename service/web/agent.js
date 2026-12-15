@@ -4,13 +4,16 @@ const requestDate = document.querySelector("#request-date");
 const notice = document.querySelector("#status");
 const confirmation = document.querySelector("#confirmation");
 const generate = document.querySelector("#generate");
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const waiverDocumentation = "STORM WAIVER DEN NOV26";
+const originalConfirmationPlaceholder = "[original confirmation number]";
 
 let bookings = [];
 let expandedId = null;
 let selectedId = null;
 let showAll = false;
 let guardianVerified = false;
-let agentNote = "";
+const agentNotes = new Map();
 let readVersion = 0;
 let checking = false;
 let generating = false;
@@ -69,7 +72,7 @@ function toggleBooking(bookingId) {
   selectedId = null;
   showAll = false;
   guardianVerified = false;
-  agentNote = "";
+  agentNotes.clear();
   render({ bookingId, control: "review" });
 }
 
@@ -85,6 +88,37 @@ function assignment(option, flight) {
   }
   const people = flight.seats + (flight.seats === 1 ? " passenger" : " passengers");
   return people + lead + (flight.use_adjacent && flight.seats > 1 ? ", seated together." : ".");
+}
+
+function draftBookingNote(row, option) {
+  const oldDeparture = row.scheduled_departure ? " departing " + localTime(row.scheduled_departure) : "";
+  const lines = [
+    "Old flight " + (row.cancelled_flight_no || "[original flight number]") + oldDeparture,
+    "Rebooking time (draft, UTC) " + new Date().toISOString(),
+    "Waiver used " + (row.waiver_eligible ? "Yes" : "No")
+  ];
+  if (row.waiver_eligible) lines.push(waiverDocumentation + " " + originalConfirmationPlaceholder);
+  for (const flight of option.flights) {
+    const otherReferences = option.flights.filter(other => other !== flight)
+      .map(other => "[booking number for " + other.flight_no + "]");
+    const crossReference = otherReferences.length ? " Other booking(s) " + otherReferences.join(", ") : "";
+    lines.push("New flight " + flight.flight_no + " departing " + localTime(flight.departure_datetime) +
+      ". " + assignment(option, flight) + crossReference);
+  }
+  return lines.join("\n");
+}
+
+function bookingNoteForConfirmation(row, note) {
+  if (!row.waiver_eligible) return note;
+  // Confirm supplies the waiver line per flight. Keep an agent-entered reference in the ordinary note.
+  return note.split("\n").flatMap(line => {
+    const text = line.trim();
+    if (text === waiverDocumentation) return [];
+    if (!text.startsWith(waiverDocumentation + " ")) return [line];
+    const reference = text.slice(waiverDocumentation.length).trim();
+    if (reference === originalConfirmationPlaceholder || reference === row.booking_id) return [];
+    return ["Original confirmation number " + reference];
+  }).join("\n");
 }
 
 function renderOption(row, option, index, checked) {
@@ -186,7 +220,8 @@ function renderDetails(row, option) {
     panel.append(element("p", message, row.state === "error" ? "error" : null));
     return panel;
   }
-  panel.append(element("p", "Waiver eligible " + (row.waiver_eligible ? "Yes" : "No") + " · Original fare " + row.fare_class));
+  panel.append(element("p", "Waiver eligible " + (row.waiver_eligible ? "Yes" : "No") +
+    " · Original fare " + row.fare_class + " · Fare paid " + usd.format(row.fare_paid_usd)));
   if (!option) {
     renderDecision(panel, row);
     return panel;
@@ -217,9 +252,11 @@ function renderDetails(row, option) {
   const note = element("label", "Agent note (optional)", "note");
   const input = element("textarea");
   input.maxLength = 4000;
-  input.value = agentNote;
+  const noteKey = row.suggestion.generated_at + "/" + option.option_id;
+  if (!agentNotes.has(noteKey)) agentNotes.set(noteKey, draftBookingNote(row, option));
+  input.value = agentNotes.get(noteKey);
   input.dataset.control = "note";
-  input.addEventListener("input", () => { agentNote = input.value; });
+  input.addEventListener("input", () => { agentNotes.set(noteKey, input.value); });
   note.append(input);
   panel.append(note);
   return panel;
@@ -364,7 +401,9 @@ async function confirmRow(row, option, open) {
         generated_at: row.suggestion.generated_at,
         option_id: option?.option_id || null,
         customer_split_consent: option?.seating_tier > 1 && open && guardianVerified,
-        agent_note: open ? agentNote : ""
+        agent_note: open && option ? bookingNoteForConfirmation(
+          row, agentNotes.get(row.suggestion.generated_at + "/" + option.option_id) || ""
+        ) : ""
       })
     });
     const affected = new Set((record.flights || []).map(flight => flight.flight_no));
