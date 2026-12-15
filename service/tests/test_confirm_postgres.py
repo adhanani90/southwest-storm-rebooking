@@ -20,12 +20,13 @@ def sql(statement, *, check=True):
     return subprocess.run(PSQL + ["-c", statement], capture_output=True, text=True, check=check, timeout=10)
 
 
-def confirmation(booking, legs):
+def confirmation(booking, legs, consent=None):
     payload = json.dumps([
         {"flight_no": flight, "seats": seats, "use_adjacent": adjacent}
         for flight, seats, adjacent in legs
     ])
-    return f"select public.confirm_rebooking('{booking}', '2026-11-18', null, '{payload}'::jsonb, 'Agent reviewed.');"
+    consent_arg = "" if consent is None else f", {str(consent).lower()}"
+    return f"select public.confirm_rebooking('{booking}', '2026-11-18', null, '{payload}'::jsonb, 'Agent reviewed.'{consent_arg});"
 
 
 @pytest.fixture
@@ -55,6 +56,7 @@ def records():
     finally:
         sql(f"""
             delete from public.rebookings where booking_id in ('{first}', '{second}', '{split}');
+            delete from public.booking_decisions where booking_id in ('{first}', '{second}', '{split}');
             delete from public.bookings where booking_id in ('{first}', '{second}', '{split}');
             delete from public.flights where flight_no in ('{flight_a}', '{flight_b}');
         """)
@@ -162,3 +164,64 @@ def test_noncovered_has_no_waiver_line_and_duplicate_fails(records):
     assert "STORM WAIVER DEN NOV26" not in record["booking_note"]
     assert "waiver_line" not in record["flights"][0]
     assert "already confirmed" in sql(call, check=False).stderr
+
+
+def test_must_sit_together_3_plus_1_requires_consent_and_lead_adjacency(records):
+    _, _, booking, lead, other = records
+    sql(f"update public.bookings set agent_note = 'Must sit together' where booking_id = '{booking}';")
+    sql(f"update public.flights set open_seats_total = 4, open_seats_adjacent_max = 3 where flight_no = '{lead}';")
+    split = [(lead, 3, True), (other, 1, False)]
+    for consent in (None, False):
+        assert "The party must sit together." in sql(confirmation(booking, split, consent), check=False).stderr
+    assert "lead group requires adjacent seats" in sql(
+        confirmation(booking, [(lead, 3, False), (other, 1, True)], True), check=False,
+    ).stderr
+    assert row("flights", "flight_no", lead)["open_seats_total"] == 4
+    result = json.loads(sql(confirmation(booking, split, True)).stdout)
+    assert [leg["seats"] for leg in result["flights"]] == [3, 1]
+    assert result["booking_note"].count("Agent confirmed customer consent to split seating") == 1
+
+
+@pytest.fixture
+def single_flight_split(records):
+    _, _, booking, flight, _ = records
+    sql(f"update public.bookings set agent_note = 'Must sit together' where booking_id = '{booking}';")
+    sql(f"update public.flights set open_seats_total = 4 where flight_no = '{flight}';")
+    return booking, flight
+
+
+def test_consent_allows_split_seating_on_one_flight(single_flight_split):
+    booking, flight = single_flight_split
+    result = json.loads(sql(confirmation(booking, [(flight, 4, False)], True)).stdout)
+    assert len(result["flights"]) == 1 and result["flights"][0]["seats"] == 4
+    assert not result["flights"][0]["use_adjacent"]
+    assert "Agent confirmed customer consent to split seating" in result["booking_note"]
+    assert row("flights", "flight_no", flight)["open_seats_total"] == 0
+
+
+def test_one_flight_split_seating_fails_without_consent(single_flight_split):
+    booking, flight = single_flight_split
+    for consent in (None, False):
+        result = sql(confirmation(booking, [(flight, 4, False)], consent), check=False)
+        assert result.returncode != 0 and "The party must sit together." in result.stderr
+        assert "Flight availability changed" not in result.stderr
+    assert row("flights", "flight_no", flight)["open_seats_total"] == 4
+    assert sql(f"select count(*) from public.rebookings where booking_id = '{booking}';").stdout.strip() == "0"
+
+
+def test_consent_is_ignored_when_party_is_not_split(single_flight_split):
+    booking, flight = single_flight_split
+    sql(f"update public.flights set open_seats_adjacent_max = 4 where flight_no = '{flight}';")
+    result = json.loads(sql(confirmation(booking, [(flight, 4, True)], True)).stdout)
+    assert "consent to split" not in result["booking_note"]
+
+
+def test_booking_with_decision_cannot_be_confirmed(records):
+    first, _, _, flight, _ = records
+    sql(f"""
+        insert into public.booking_decisions (booking_id, outcome_type, reason, clause)
+        values ('{first}', 'revenue_management', 'No option.', '1.1');
+    """)
+    result = sql(confirmation(first, [(flight, 2, True)]), check=False)
+    assert result.returncode != 0 and "This booking was already resolved." in result.stderr
+    assert row("flights", "flight_no", flight)["open_seats_total"] == 2

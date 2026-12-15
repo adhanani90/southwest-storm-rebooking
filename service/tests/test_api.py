@@ -91,7 +91,7 @@ def test_agent_search_and_conflict_refresh(monkeypatch, storm_data):
     async def scenario():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             page = await client.get("/")
-            assert page.status_code == 200 and "Find a replacement flight" in page.text
+            assert page.status_code == 200 and "Waiting for rebooking" in page.text
             asset = await client.get("/assets/agent.js")
             assert asset.status_code == 200 and "Show more" in asset.text
             endpoint = "/api/bookings/BKG-10001"

@@ -28,6 +28,27 @@ class Supabase:
         response.raise_for_status()
         return response.json()
 
+    def select_all(self, table, *, order, **filters):
+        rows = []
+        while True:
+            response = self.client.get(
+                table, params={**filters, "order": order, "limit": 500, "offset": len(rows)},
+                headers={"Prefer": "count=exact"},
+            )
+            response.raise_for_status()
+            page = response.json()
+            rows.extend(page)
+            total = response.headers.get("Content-Range", "").rsplit("/", 1)[-1]
+            if not page or (total.isdigit() and len(rows) >= int(total)):
+                return rows
+
+    def upsert_suggestion(self, suggestion):
+        response = self.client.post(
+            "rebooking_suggestions", params={"on_conflict": "booking_id"},
+            headers={"Prefer": "resolution=merge-duplicates"}, json=suggestion,
+        )
+        response.raise_for_status()
+
     def rpc(self, name, arguments):
         response = self.client.post(f"rpc/{name}", json=arguments)
         response.raise_for_status()

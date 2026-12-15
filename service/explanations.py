@@ -28,6 +28,25 @@ def strip_fences(content):
     return match.group(1) if match else content
 
 
+def request_model_json(model, key, prompt, context, *, post, timeout):
+    response = post(
+        "https://openrouter.ai/api/v1/chat/completions",
+        headers={"Authorization": f"Bearer {key}"},
+        json={
+            "model": model, "temperature": 0, "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": prompt},
+                {"role": "user", "content": json.dumps(context)},
+            ],
+        },
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    completion = response.json()
+    content = json.loads(strip_fences(completion["choices"][0]["message"]["content"]))
+    return content, completion.get("model")
+
+
 def enrich(result, post=httpx.post):
     model, key = os.getenv("OPENROUTER_MODEL", ""), os.getenv("OPENROUTER_API_KEY")
     if not key or not model.endswith(":free"):
@@ -58,22 +77,7 @@ def enrich(result, post=httpx.post):
         "choose an option, or change any values."
     )
     try:
-        response = post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers={"Authorization": f"Bearer {key}"},
-            json={
-                "model": model, "temperature": 0,
-                # OpenRouter ignores parameters a model does not support, so this is safe to always send.
-                "response_format": {"type": "json_object"},
-                "messages": [
-                    {"role": "system", "content": prompt},
-                    {"role": "user", "content": json.dumps(context)},
-                ],
-            },
-            timeout=4.0,
-        )
-        response.raise_for_status()
-        body = json.loads(strip_fences(response.json()["choices"][0]["message"]["content"]))
+        body, _ = request_model_json(model, key, prompt, context, post=post, timeout=4.0)
         if not isinstance(body, dict):
             return result
     except (ValueError, KeyError, IndexError, TypeError, httpx.HTTPError):

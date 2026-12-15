@@ -8,29 +8,23 @@
   <script defer src="/assets/agent.js"></script>
 </head>
 <body>
-  <header><div class="wrap">Contact center <span>Denver storm · November 2026</span></div></header>
+  <header>
+    <div class="wrap header-content">
+      <strong>Denver storm rebooking</strong>
+      <span id="request-date">Loading request date…</span>
+    </div>
+  </header>
   <main class="wrap">
-    <h1>Find a replacement flight</h1>
-    <form id="search">
-      <div class="fields">
-        <label>Booking ID <input name="booking" placeholder="BKG-10072" required></label>
-        <label>Request date <input name="request_date" type="date" required></label>
+    <div class="queue-heading">
+      <div>
+        <h1>Waiting for rebooking</h1>
+        <p id="queue-count"></p>
       </div>
-      <details>
-        <summary>Customer travel and seating preferences</summary>
-        <div class="fields">
-          <label>Requested origin <input name="origin_airport" maxlength="3" placeholder="Original airport"></label>
-          <label>Requested destination <input name="destination_airport" maxlength="3" placeholder="Original airport"></label>
-          <label>Requested departure date <input name="requested_departure_date" type="date"></label>
-          <label>Verified group sizes <input name="groups" placeholder="Example 2, 2" pattern="[1-9][0-9]*(, *[1-9][0-9]*)*"></label>
-        </div>
-        <p>Enter group sizes only after verifying who needs a seat and that every child is grouped with a parent or guardian.</p>
-        <label class="check"><input name="split_consent" type="checkbox"> Customer agrees to split across flights if needed</label>
-      </details>
-      <button type="submit">Find options</button>
-    </form>
-    <p id="status" role="status" aria-live="polite"></p>
-    <section id="results" aria-label="Rebooking results"></section>
+      <button id="generate" class="secondary" type="button" disabled>Generate suggestions</button>
+    </div>
+    <p id="status" role="status" aria-live="polite">Loading cancelled bookings…</p>
+    <section id="confirmation" role="status" class="confirmation" hidden></section>
+    <ul id="bookings" class="queue" aria-label="Waiting bookings"></ul>
   </main>
 </body>
 </html>
