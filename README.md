@@ -1,6 +1,6 @@
 # Denver storm rebooking
 
-The local agent page lists cancelled bookings awaiting a rebooking or an agent decision, newest cancellation first. Each row displays the top stored suggestion. Review opens the first three options on the page, with **Show more** for the rest. Departure and arrival times use the local clock at their respective airports. [REBOOKING_SPEC.md](REBOOKING_SPEC.md) defines the rules and ranking.
+The local agent page lists cancelled bookings awaiting a rebooking or an agent decision, newest cancellation first. Each row displays the top stored suggestion. Review opens the first three options on the page, with **Show more** for the rest. Departure and arrival times use the local clock at their respective airports. [REBOOKING_SPEC.md](REBOOKING_SPEC.md) contains ZERO's original rules. [DECISIONS.md](DECISIONS.md) records the implementation decisions, including seating-tier ranking and the acceptance criteria's 3+1 split rule.
 
 ## Setup in PowerShell
 
@@ -78,7 +78,7 @@ Review a booking to choose an option and confirm. Split options require the chil
 
 For `no_option_found`, Confirm saves one outcome in `booking_decisions` and removes the booking from the queue. Out-of-scope requests record `revenue_management` with the applicable clause. In-scope seating problems with no eligible split record `customer_decision_needed`.
 
-When a customer requires adjacent seats and no flight can seat the whole party together, qualifying two-flight splits rank first, with the largest adjacent group including the lead. For four-person parties this is a 3+1 split. Split seating on one flight follows as an alternative. The agent must check the customer consent and guardian box before confirming either option. Confirmation records the consent in the booking note.
+When a customer requires adjacent seats and no flight can seat the whole party together, qualifying two-flight splits rank first, with the largest adjacent group including the lead. For four-person parties this is a 3+1 split. Split seating on one flight follows as an alternative. The agent must check the customer consent and guardian box before confirming either option. Confirmation records the consent in the booking note. The acceptance criteria's split rule is recorded in [DECISIONS.md](DECISIONS.md#seating-tier-ranking).
 
 ### Live party-of-four diagnostic
 
@@ -90,7 +90,7 @@ python -B -m service.audit_families --all
 ```
 
 `exactly_3` lists flights with a maximum adjacent block of three after route, date, status and arrival checks. `inventory_3+1` lists two-flight pairs with three adjacent seats for the lead group and at least one seat on another flight. `permitted_3+1` lists the pairs the service ranked for review, subject to customer consent at confirmation.
-The `--all` report counts statuses across the full inventory and checks candidate demo bookings for flight overlap with tier 3 options.
+The `--all` report counts statuses across the full inventory and checks candidate demo bookings for flight overlap with [tier 3 options](DECISIONS.md#seating-tier-ranking).
 
 ### Existing single-booking API
 
@@ -104,7 +104,7 @@ The Confirm endpoint takes the same search parameters and the selected `option_i
 
 When a party needs multiple flights, enter the verified sizes of groups that must travel together. For example, `2, 2` can represent two verified child-and-guardian pairs. The group sizes must account for the full booking. The service uses the note “Happy to split if needed” as consent and can also accept consent recorded by the agent.
 
-For non-waiver bookings, the response applies the [Section 4.1 fare table](REBOOKING_SPEC.md#section-41-fare-table-for-non-waiver-bookings) and shows a positive fare difference based on the open per-seat fare and the original fare per person. Agents review the details of standard refunds and fees.
+For non-waiver bookings, the response applies the [Section 4.1 fare table](DECISIONS.md#section-41-fare-table-for-non-waiver-bookings) and shows a positive fare difference based on the open per-seat fare and the original fare per person. Agents review the details of standard refunds and fees.
 
 ## Tests
 

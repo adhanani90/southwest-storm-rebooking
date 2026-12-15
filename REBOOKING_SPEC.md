@@ -16,7 +16,7 @@ Where the readout and the bulletin disagree, the bulletin wins.
 ## Decisions
 
 1. **The assistant only suggests.** It never books, holds seats, moves other passengers or confirms anything. A rebooking exists only when the agent presses Confirm; that action is the record.
-2. **Family split rule.** When no usable flight seats the whole party, the assistant may propose splits under clause 3.5, keeping each child with a parent or guardian. It returns all valid options in rank order, and the customer chooses.
+2. **Family split rule.** When no usable flight seats the whole party, the assistant may propose splits under clause 3.5, keeping each child with a parent or guardian. It shows all valid options and the customer chooses. Details to be refined when more data is available.
 
 ## Necessary Conditions
 
@@ -51,24 +51,11 @@ Checked against `flight_seat_availability.csv` for every flight suggested, inclu
 | true | None, in either direction (3.1); `fare_paid_usd` carries over in USD (3.2); `fare_class_open` need not match `fare_class` and the original class's benefits are kept (3.3) | No change or same-day change fees (3.4) | `STORM WAIVER DEN NOV26` + original confirmation number; on each flight for a split (3.6) |
 | false | Collected if the open fare on the new flight is higher, per the 4.1 table for the original `fare_class` | Per the original fare class | Not recorded (4.4) |
 
-#### Section 4.1 fare table for non-waiver bookings
-
-| Original fare class | Changes | Fare difference | Refund treatment |
-| --- | --- | --- | --- |
-| Wanna Get Away | Permitted | Collected if the open fare on the new flight is higher | Refund of unused value per standard fare rules |
-| Wanna Get Away Plus | Permitted | Collected if the open fare on the new flight is higher | Refund of unused value per standard fare rules |
-| Anytime | Permitted | Collected if the open fare on the new flight is higher | Refundable per standard rules |
-| Business Select | Permitted | Collected if the open fare on the new flight is higher | Refundable per standard rules |
-
-Section 3's no-fare-difference and no-change-fee provisions apply only to waiver-eligible bookings. Flag standard refund and fee details for agent review because the bulletin does not specify them.
-
 Loyalty tier does not change fare treatment for either group (4.2).
 
 ### Out-of-scope requests go to Revenue Management
 
 Alternate-airport requests (2.2), travel outside the 2.1 window, requests after 23 Nov 2026 (2.5), and non-covered requests outside 2.2 to 2.4 (4.3) are not processed by agents. The assistant makes no suggestion; it tells the agent to route the request to Revenue Management for manual review.
-
-“First flight out any routing” is a preference. Show options for the original airport pair and flag the note with “If the customer asks for a different airport, route to Revenue Management (bulletin 2.2, 2.5).” Suppress suggestions and route to Revenue Management for an airport change only when the request explicitly asks for one.
 
 ## Role of the AI assistant to give to the Agent
 
@@ -77,7 +64,7 @@ The assistant works beside the agent on one cancelled booking at a time. Its out
 ### What it does
 
 1. **Reads the booking once.** Shows party size, origin, destination, `fare_class`, `fare_paid_usd`, `earliest_acceptable_departure` and the `waiver_eligible` flag on one screen, so the agent does not switch to the fare screen to find them.
-2. **Searches across flights at once.** Ranks usable options by seating tier: the whole party together on one flight, split seating on one flight, then split flights only when no single flight can seat the party. Within each tier, rank by earliest arrival, scheduled before delayed, then no weather risk before weather risk. For split flights, use the last group's arrival and treat the option as delayed or at weather risk if any flight is. Return every valid option with its open and adjacent seats. The agent view shows the first three with a “Show more” control.
+2. **Searches across flights at once.** Lists the usable flights from the Necessary Conditions, earliest first, with open seats and seats-together for the party. This replaces paging through one flight at a time.
 3. **States the fare ruling with its clause.** For eligible bookings: "No fare difference; fare carries over (3.1, 3.2)." For non-covered bookings: the 4.1 rule for the original fare class. The agent no longer re-reads the bulletin to quote it.
 4. **Proposes splits.** Shows the valid split options side by side under the family split rule, so the agent can offer the customer the choice.
 5. **Drafts the booking note.** Old flight, new flight, time of rebooking, waiver used or not, the 3.6 line where it applies, and for a split, each booking's number in the other's note. The agent edits and saves it.

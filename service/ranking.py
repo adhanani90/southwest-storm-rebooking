@@ -340,7 +340,7 @@ def suggest(booking, flights, request, *, audit=True):
                 return no_options("No safe split fits the available seats.", "3.5")
 
     if must_sit_together and not any(option["seating_tier"] == 1 for option in result["options"]):
-        # Prefer the largest adjacent lead group on a split flight before considering tier 2.
+        # DECISIONS.md#seating-tier-ranking explains why the adjacent lead group ranks before tier 2.
         def preferred_split(option):
             lead = next(flight for flight in option["flights"] if flight["includes_lead"])
             return (option["seating_tier"] != 3, -lead["adjacent_seats"], rank_key(option))
